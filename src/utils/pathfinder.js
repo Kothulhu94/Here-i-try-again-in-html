@@ -48,27 +48,65 @@ class Pathfinder {
     static findPathAStar(startX, startY, endX, endY, worldMap) {
         const startNode = { x: Math.floor(startX / GRID_SIZE), y: Math.floor(startY / GRID_SIZE) };
         const endNode = { x: Math.floor(endX / GRID_SIZE), y: Math.floor(endY / GRID_SIZE) };
-        const openSet = [], closedSet = new Set(), cameFrom = new Map(), gScore = new Map(), fScore = new Map();
+
+        // Use MinHeap for openSet. Requires MinHeap class to be available globally (loaded via src/utils/minHeap.js)
+        const openSet = new MinHeap();
+        const closedSet = new Set();
+        const cameFrom = new Map();
+        const gScore = new Map();
+        // fScore is not strictly needed as a map if we store it in the node for the heap, but good for lookup?
+        // Actually standard A* with heap:
+        // gScore map stores best cost to reach node.
+
         const nodeKey = (node) => `${node.x},${node.y}`;
+
+        const startH = this.getDistance(startNode.x, startNode.y, endNode.x, endNode.y);
         gScore.set(nodeKey(startNode), 0);
-        fScore.set(nodeKey(startNode), this.getDistance(startNode.x, startNode.y, endNode.x, endNode.y));
-        openSet.push({ ...startNode, f: fScore.get(nodeKey(startNode)) });
-        while (openSet.length > 0) {
-            openSet.sort((a, b) => a.f - b.f);
-            const current = openSet.shift();
+
+        // MinHeap expects objects with a 'priority' property
+        openSet.push({ ...startNode, priority: startH });
+
+        while (openSet.size() > 0) {
+            const current = openSet.pop();
+            const currentKey = nodeKey(current);
+
+            // If we found a path to this node that is worse than what we already know, skip it
+            // This handles the case where we add multiple instances of the same node to the heap
+            // (Lazy deletion)
+            // Note: gScore has the best cost. current.priority has f = g + h.
+            // We can reconstruct g from priority if we knew h, but simpler to just check if current is "stale"
+            // Actually, we can just check if we've closed it.
+            if (closedSet.has(currentKey)) continue;
+
             if (current.x === endNode.x && current.y === endNode.y) {
-                const total_path = []; let temp = current;
-                while (temp) { total_path.unshift([temp.x * GRID_SIZE + GRID_SIZE / 2, temp.y * GRID_SIZE + GRID_SIZE / 2]); temp = cameFrom.get(nodeKey(temp)); }
+                const total_path = [];
+                let temp = current;
+                // Reconstruct path
+                // Note: current is the node object from heap. It might not have 'cameFrom' links if we store them in Map.
+                // We stored cameFrom in the Map using keys.
+
+                let currKey = currentKey;
+                while (currKey) {
+                    const [cx, cy] = currKey.split(',').map(Number);
+                    total_path.unshift([cx * GRID_SIZE + GRID_SIZE / 2, cy * GRID_SIZE + GRID_SIZE / 2]);
+                    currKey = cameFrom.get(currKey); // This stores the key of the previous node
+                }
+
                 total_path[0] = [startX, startY]; // Start exactly where the unit is
                 total_path.push([endX, endY]);
                 return this.smoothPath(total_path, worldMap);
             }
-            closedSet.add(nodeKey(current));
+
+            closedSet.add(currentKey);
+
             for (let dx = -1; dx <= 1; dx++) {
                 for (let dy = -1; dy <= 1; dy++) {
                     if (dx === 0 && dy === 0) continue;
                     const neighbor = { x: current.x + dx, y: current.y + dy };
                     if (neighbor.x < 0 || neighbor.x >= worldMap.gridWidth || neighbor.y < 0 || neighbor.y >= worldMap.gridHeight) continue;
+
+                    const neighborKey = nodeKey(neighbor);
+                    if (closedSet.has(neighborKey)) continue;
 
                     const terrainType = worldMap.getTerrainAt(neighbor.x * GRID_SIZE, neighbor.y * GRID_SIZE);
                     const isRoad = worldMap.isRoadAt(neighbor.x * GRID_SIZE, neighbor.y * GRID_SIZE);
@@ -92,24 +130,25 @@ class Pathfinder {
                         }
                     }
 
-                    if (closedSet.has(nodeKey(neighbor))) continue;
-
                     const dist = this.getDistance(current.x, current.y, neighbor.x, neighbor.y);
                     let speedMod = TERRAIN_TYPES[terrainType]?.speedModifier || 1.0;
                     if (isRoad) speedMod = TERRAIN_TYPES['road'].speedModifier;
 
                     const movementCost = dist / speedMod;
 
-                    const tentative_gScore = gScore.get(nodeKey(current)) + movementCost;
-                    if (!openSet.some(n => n.x === neighbor.x && n.y === neighbor.y)) openSet.push(neighbor);
-                    else if (tentative_gScore >= (gScore.get(nodeKey(neighbor)) || Infinity)) continue;
-                    cameFrom.set(nodeKey(neighbor), current);
-                    gScore.set(nodeKey(neighbor), tentative_gScore);
-                    const h = this.getDistance(neighbor.x, neighbor.y, endNode.x, endNode.y);
-                    const f = tentative_gScore + h;
-                    fScore.set(nodeKey(neighbor), f);
-                    const openNode = openSet.find(n => n.x === neighbor.x && n.y === neighbor.y);
-                    if (openNode) openNode.f = f;
+                    const tentative_gScore = (gScore.get(currentKey) || 0) + movementCost;
+
+                    if (!gScore.has(neighborKey) || tentative_gScore < gScore.get(neighborKey)) {
+                        cameFrom.set(neighborKey, currentKey);
+                        gScore.set(neighborKey, tentative_gScore);
+                        const h = this.getDistance(neighbor.x, neighbor.y, endNode.x, endNode.y);
+                        const f = tentative_gScore + h;
+
+                        // Push to heap. If it's already there (but with higher cost), we just push a duplicate.
+                        // The duplicate with lower cost will be popped first.
+                        // The one with higher cost will be popped later and ignored because of closedSet check or gScore check.
+                        openSet.push({ ...neighbor, priority: f });
+                    }
                 }
             }
         }
